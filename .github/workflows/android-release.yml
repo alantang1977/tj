@@ -43,7 +43,7 @@ on:
       publish_oci:
         description: "Publish APKs as OCI artifacts when Registry variables and secrets are configured"
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -57,8 +57,8 @@ env:
   TZ: Asia/Shanghai
   CNB_API_ENDPOINT: https://api.cnb.cool
   CNB_WEB_ENDPOINT: https://cnb.cool
-  CNB_REPO_SLUG: fish2035/webhtv-release
-  CNB_REPO_URL: https://cnb.cool/fish2035/webhtv-release.git
+  CNB_REPO_SLUG: tangtang.com.cn.kul/juntv
+  CNB_REPO_URL: https://cnb.cool/tangtang.com.cn.kul/juntv.git
   UPDATE_CHANNEL_TAG: update-channel
 
 jobs:
@@ -157,10 +157,22 @@ jobs:
         with:
           python-version: "3.10"
 
+      - name: Regenerate icons from custom script
+        run: |
+          python3 -m pip install --upgrade Pillow numpy
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("lc", "custom/local_customize.py")
+          m = importlib.util.module_from_spec(spec)
+          sys.modules["lc"] = m
+          spec.loader.exec_module(m)
+          m.do_write(m.CONFIG.get("ICON_STYLE", "cat"))
+          PY
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          packages: 'platform-tools'
 
       - name: Install Android packages
         run: |
@@ -188,11 +200,13 @@ jobs:
             --tests 'com.fongmi.android.tv.ui.dialog.AboutDialogLayoutTest' \
             --tests 'com.fongmi.android.tv.ui.dialog.UpdateDialogChannelVisibilityTest' \
             --tests 'com.fongmi.android.tv.ui.adapter.VodAdapterLayoutTest' \
-            --no-daemon
+            --no-daemon \
+            --stacktrace
           ./gradlew \
             :app:testLeanbackArm64_v8aDebugUnitTest \
             --tests 'com.fongmi.android.tv.ui.dialog.UpdateDialogLayoutTest' \
-            --no-daemon
+            --no-daemon \
+            --stacktrace
 
   build:
     name: Build ${{ matrix.variant }} APK
@@ -548,7 +562,8 @@ jobs:
           CNB_RELEASE_PRERELEASE: ${{ inputs.prerelease == true || needs.meta.outputs.channel == 'beta' }}
           CNB_RELEASE_LATEST: ${{ needs.meta.outputs.channel == 'stable' }}
         run: |
-          .github/scripts/sync-cnb-release.sh
+          chmod +x .github/scripts/sync-cnb-release.sh 2>/dev/null || true
+          bash .github/scripts/sync-cnb-release.sh
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
