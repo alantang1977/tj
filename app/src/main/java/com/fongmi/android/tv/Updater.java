@@ -458,10 +458,10 @@ public class Updater implements UpdateTransfer.Callback, UpdateListener {
             GithubProxy.Config github = GithubProxy.config();
             String endpoint = update.oci == null ? "" : OciMirror.resolve(Setting.getUpdateOciMirror(), Setting.getUpdateOciMirrorUrl(), update.oci);
             List<UpdateTarget> routes = new ArrayList<>();
-            String cnbUrl = update.apkUrl;
-            if (cnbUrl != null && cnbUrl.startsWith("https://cnb.cool/")) {
-                routes.add(UpdateTarget.github(cnbUrl));
-            }
+                        String cnbUrl = update.apkUrl;
+                        if (cnbUrl != null && cnbUrl.startsWith("https://cnb.cool/")) {
+                            routes.add(UpdateTarget.github(cnbUrl));
+                        }
                         routes.addAll(UpdateRoutePlanner.plan(Setting.getUpdateSource(), update.apkUrl, update.oci, github, endpoint));
             return routes;
         } catch (Exception e) {
