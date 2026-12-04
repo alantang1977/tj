@@ -27,9 +27,21 @@ dependencyResolutionManagement {
     repositories {
         maven { url = uri("$rootDir/third_party/maven") }
         google()
-        maven { url = "https://maven.aliyun.com/repository/google" }
         maven { url = "https://maven.aliyun.com/repository/public" }
-        mavenCentral()
+        mavenCentral {
+            content {
+                excludeGroupByRegex(/androidx(\..*)?/)
+                excludeGroupByRegex(/com\.android(\..*)?/)
+            }
+        }
+        maven {
+            url = "https://maven.aliyun.com/repository/google"
+            content {
+                includeGroupByRegex(/com\.android(\..*)?/)
+                includeGroupByRegex(/androidx(\..*)?/)
+                includeGroup("com.google.testing.platform")
+            }
+        }
         flatDir { dirs "$rootDir/app/libs" }
         maven { url = "https://jitpack.io" }
     }
