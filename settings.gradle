@@ -16,18 +16,6 @@ pluginManagement {
         maven { url = "https://maven.aliyun.com/repository/gradle-plugin" }
         maven { url = "https://maven.aliyun.com/repository/public" }
     }
-    resolutionStrategy {
-        eachPlugin {
-            // Resolve plugin implementation modules directly. This bypasses
-            // versioned plugin-marker artifacts, whose marker metadata
-            // occasionally fails to resolve on cold GitHub runners.
-            if (requested.id.id == 'com.android.application' || requested.id.id == 'com.android.library') {
-                useModule("com.android.tools.build:gradle:${requested.version}")
-            } else if (requested.id.id == 'com.chaquo.python') {
-                useModule("com.chaquo.python:gradle:${requested.version}")
-            }
-        }
-    }
 }
 
 plugins {
