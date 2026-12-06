@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.ArrayList;
 
 public class Updater implements UpdateTransfer.Callback, UpdateListener {
 
@@ -174,14 +175,12 @@ public class Updater implements UpdateTransfer.Callback, UpdateListener {
 
     private Update getUpdate(String channel) {
         String manifestName = getManifestName(channel);
-        Update update = readUpdate(channel, Github.getChannelAsset(manifestName), SOURCE_GITHUB);
+        Update cnb = readUpdate(channel, Github.getCnbMirrorAsset(manifestName), SOURCE_CNB, GITHUB_API_HEADERS, null);
+        if (cnb.hasManifest()) return cnb;
+        Update update = readUpdate(channel, Github.getChannelAsset(manifestName), SOURCE_GITHUB, GITHUB_API_HEADERS, null);
         if (update.hasManifest()) return update;
-        if (Update.CHANNEL_BETA.equals(channel)) {
-            update = readUpdate(channel, Github.getCnbMirrorAsset(manifestName), SOURCE_CNB);
-            if (update.hasManifest()) return update;
-            return getGithubBetaUpdate(channel);
-        }
-        update = readUpdate(channel, Github.getGithubLatestAsset(manifestName), SOURCE_GITHUB);
+        if (Update.CHANNEL_BETA.equals(channel)) return getGithubBetaUpdate(channel);
+        update = readUpdate(channel, Github.getGithubLatestAsset(manifestName), SOURCE_GITHUB, GITHUB_API_HEADERS, null);
         if (update.hasManifest()) return update;
         return getGithubStableUpdate(channel);
     }
@@ -282,6 +281,10 @@ public class Updater implements UpdateTransfer.Callback, UpdateListener {
         update.githubUrl = github == null ? "" : github.optString("url");
         if (TextUtils.isEmpty(update.githubUrl)) update.githubUrl = getGithubApkUrl(update);
         update.apkUrl = update.githubUrl;
+        String apkField = update.apk;
+        if (apkField != null && apkField.startsWith("https://cnb.cool/")) {
+            update.apkUrl = apkField;
+        }
         JSONObject oci = downloads == null ? null : downloads.optJSONObject("oci");
         if (oci == null) return;
         OciArtifact artifact = new OciArtifact(
@@ -329,7 +332,8 @@ public class Updater implements UpdateTransfer.Callback, UpdateListener {
         String apk = TextUtils.isEmpty(update.apk) ? getDefaultApkName(update.channel) : update.apk;
         if (SOURCE_GITHUB.equals(source) && !TextUtils.isEmpty(update.name)) return Github.getGithubReleaseAsset(update.name, getFileName(apk, update.channel));
         if (apk.startsWith("http://") || apk.startsWith("https://")) return apk;
-        return Github.getCnbAsset(apk);
+        if (SOURCE_CNB.equals(source) && !TextUtils.isEmpty(update.name)) return Github.getCnbReleaseAsset(update.name, getFileName(apk, update.channel));
+        return Github.getGithubLatestAsset(apk);
     }
 
     private String getFileName(String value, String channel) {
@@ -454,7 +458,13 @@ public class Updater implements UpdateTransfer.Callback, UpdateListener {
         try {
             GithubProxy.Config github = GithubProxy.config();
             String endpoint = update.oci == null ? "" : OciMirror.resolve(Setting.getUpdateOciMirror(), Setting.getUpdateOciMirrorUrl(), update.oci);
-            return UpdateRoutePlanner.plan(Setting.getUpdateSource(), update.githubUrl, update.oci, github, endpoint);
+            List<UpdateTarget> routes = new ArrayList<>();
+            String cnbUrl = update.apkUrl;
+            if (cnbUrl != null && cnbUrl.startsWith("https://cnb.cool/")) {
+                routes.add(UpdateTarget.github(cnbUrl));
+            }
+                        routes.addAll(UpdateRoutePlanner.plan(Setting.getUpdateSource(), update.githubUrl, update.oci, github, endpoint));
+            return routes;
         } catch (Exception e) {
             return List.of();
         }
