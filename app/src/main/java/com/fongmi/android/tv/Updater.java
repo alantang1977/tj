@@ -324,7 +324,6 @@ public class Updater implements UpdateTransfer.Callback, UpdateListener {
 
     private String getGithubApkUrl(Update update) {
         String apk = TextUtils.isEmpty(update.apk) ? getDefaultApkName(update.channel) : update.apk;
-        if (apk.startsWith("http://") || apk.startsWith("https://")) return apk;
         return TextUtils.isEmpty(update.name) ? "" : Github.getGithubReleaseAsset(update.name, getFileName(apk, update.channel));
     }
 

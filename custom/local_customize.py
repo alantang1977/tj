@@ -2836,14 +2836,17 @@ def _brace_balance(label, content):
 # ---------------------------------------------------------------- 8. 更新顺序：CNB 优先
 def modify_update_order(config):
     '''
-    增强更新机制（Updater.java + Github.java），对齐线上真实代码结构，四处修改：
+    增强更新机制（Updater.java + Github.java），对齐线上真实代码结构：
       1) getUpdate()：先读 CNB raw manifest（https://cnb.cool/<slug>/-/git/raw/main/apk/xx.json，
          由 sync-cnb-release.sh 在 sync_cnb 时推送），失败才回退 GitHub API。
       2) parseDownloads()/getApkUrl()：manifest 的 apk 字段为 CNB 直链（sync-cnb-release.sh 已改写）时，
          APK 下载地址优先用 CNB Release 直链 https://cnb.cool/<slug>/-/releases/download/<tag>/xx.apk；
          缺文件名时按 CNB Release tag 构造直链，GitHub 只作为兜底下载源。
-      3) getRoutes()：CNB 直链作为第一路由；UpdateRoutePlanner 只接收 update.githubUrl，
+      3) getGithubApkUrl()：无论 apk 字段是否为 CNB 绝对地址，都独立构造 GitHub Release 兜底地址，
+         防止 CNB 直链污染 update.githubUrl，导致 CNB 失败后仍重复请求 CNB。
+      4) getRoutes()：CNB 直链作为第一路由；UpdateRoutePlanner 只接收 update.githubUrl，
          保证 CNB 失败后仍能回退 GitHub/OCI，不会把 GitHub 兜底 URL 替换成 CNB URL。
+      5) 最终逐方法校验真实更新顺序；已有但值错误的 CNB 常量也会按 config 自动纠正。
     约束：UpdateRoutePlanner 本身不动（签名/逻辑不变），GitHub 兜底链路完整保留；
          未勾选 sync_cnb 发布时 CNB 无 manifest，自动回退 GitHub，不影响现有更新。
     健壮性：用方法体正则精确匹配（不依赖整文件子串），写回后重新读盘验证，
@@ -2990,6 +2993,50 @@ def modify_update_order(config):
                 print(f"[SKIP] {rel_path}: parseDownloads() 已是 CNB 直链优先（--force 下形态不变）")
             else:
                 print(f"[WARN] {rel_path}: 未找到 update.apkUrl = update.githubUrl; 行，请人工检查")
+
+        # A2a. getGithubApkUrl()：GitHub 兜底地址必须独立构造。
+        # CNB manifest 的 apk 字段是 CNB Release 直链；若直接返回该绝对 URL，
+        # update.githubUrl 也会被污染成 CNB，CNB 失败后便没有真正的 GitHub 兜底。
+        github_apk_start = None
+        for i, line in enumerate(lines):
+            if 'private String getGithubApkUrl(Update update)' in line:
+                github_apk_start = i
+                break
+        github_apk_ready = False
+        if github_apk_start is not None:
+            depth = 0
+            github_apk_end = None
+            for i in range(github_apk_start, len(lines)):
+                depth += lines[i].count('{') - lines[i].count('}')
+                if depth == 0 and i > github_apk_start:
+                    github_apk_end = i
+                    break
+            if github_apk_end is not None:
+                github_apk_body = '\n'.join(lines[github_apk_start:github_apk_end+1])
+                github_apk_ready = (
+                    'Github.getGithubReleaseAsset(update.name, getFileName(apk, update.channel))' in github_apk_body
+                    and 'if (apk.startsWith("http://")' not in github_apk_body
+                )
+                if not github_apk_ready or FORCE_MODE:
+                    _before_github_apk = content
+                    indent = lines[github_apk_start][:len(lines[github_apk_start]) - len(lines[github_apk_start].lstrip())]
+                    new_github_apk_method = [
+                        f'{indent}private String getGithubApkUrl(Update update) {{',
+                        f'{indent}    String apk = TextUtils.isEmpty(update.apk) ? getDefaultApkName(update.channel) : update.apk;',
+                        f'{indent}    return TextUtils.isEmpty(update.name) ? "" : Github.getGithubReleaseAsset(update.name, getFileName(apk, update.channel));',
+                        f'{indent}}}',
+                    ]
+                    lines = lines[:github_apk_start] + new_github_apk_method + lines[github_apk_end+1:]
+                    content = '\n'.join(lines)
+                    if content != _before_github_apk:
+                        print(f"[OK] {rel_path}: getGithubApkUrl() 始终构造独立 GitHub Release 兜底地址")
+                        changed_any = True
+                    else:
+                        print(f"[SKIP] {rel_path}: getGithubApkUrl() 已是独立 GitHub Release 兜底")
+            else:
+                print(f"[WARN] {rel_path}: getGithubApkUrl() 未找到闭合大括号，请人工检查")
+        else:
+            print(f"[WARN] {rel_path}: 未找到 getGithubApkUrl() 方法，请人工检查")
 
         # A2b. getApkUrl()：CNB 源缺文件名时按 Release tag 构造 CNB 直链；GitHub Release 仅兜底。
         apkurl_start = None
@@ -3273,19 +3320,27 @@ def modify_update_order(config):
             g_content = "".join(ch for ch in g_content if ch >= " " or ch in "\n\r\t")
 
         # B1+B2. CNB_MANIFEST + CNB_RELEASE_DOWNLOAD 常量：逐行扫描（不依赖缩进，兼容无缩进格式）
+        # 即使常量已经存在，也必须核对完整值；否则从旧 fork/旧配置升级时会因“已存在”而继续指向错误仓库。
         g_lines = g_content.split('\n')
         has_manifest = any('private static final String CNB_MANIFEST' in line for line in g_lines)
         has_release = any('private static final String CNB_RELEASE_DOWNLOAD' in line for line in g_lines)
+        manifest_base = (
+            f"https://cnb.cool/{cnb_slug}/-/git/raw/main/apk"
+            if cnb_slug
+            else "https://cnb.cool/fish2035/webhtv-release/-/git/raw/main/apk"
+        )
+        release_base = (
+            f"https://cnb.cool/{cnb_slug}/-/releases/download"
+            if cnb_slug
+            else "https://cnb.cool/fish2035/webhtv-release/-/releases/download"
+        )
+        manifest_matches = f'private static final String CNB_MANIFEST = "{manifest_base}";' in g_content
+        release_matches = f'private static final String CNB_RELEASE_DOWNLOAD = "{release_base}";' in g_content
         _g_before = g_content
 
-        if not has_manifest or FORCE_MODE:
-            manifest_base = (
-                f"https://cnb.cool/{cnb_slug}/-/git/raw/main/apk"
-                if cnb_slug
-                else "https://cnb.cool/fish2035/webhtv-release/-/git/raw/main/apk"
-            )
-            # --force 时先移除旧 CNB_MANIFEST 行
-            if FORCE_MODE and has_manifest:
+        if not manifest_matches or FORCE_MODE:
+            # 常量不存在、值不匹配或 --force 时，先移除旧声明再写入当前 config 的唯一目标值。
+            if has_manifest:
                 g_lines = [line for line in g_lines if 'private static final String CNB_MANIFEST' not in line]
             # 找到 CNB_RELEASE_DOWNLOAD 行，在其前面插入 CNB_MANIFEST
             rd_idx = None
@@ -3306,17 +3361,16 @@ def modify_update_order(config):
                         g_lines = g_lines[:i+1] + [new_line] + g_lines[i+1:]
                         break
             g_content = '\n'.join(g_lines)
-            print(f"[OK] {github_rel}: CNB_MANIFEST 常量已{'重建' if not has_manifest else '强制更新'}（{manifest_base}）")
+            print(f"[OK] {github_rel}: CNB_MANIFEST 常量已{'纠正/重建' if not manifest_matches else '强制更新'}（{manifest_base}）")
             if not cnb_slug:
                 print(f"[WARN] {github_rel}: CNB_REPO_SLUG 未配置，CNB_MANIFEST 暂用旧地址，请检查")
         else:
-            print(f"[SKIP] {github_rel}: CNB_MANIFEST 常量已存在")
+            print(f"[SKIP] {github_rel}: CNB_MANIFEST 已准确指向 {cnb_slug}")
 
-        if not has_release or FORCE_MODE:
-            release_base = f"https://cnb.cool/{cnb_slug}/-/releases/download" if cnb_slug else "https://cnb.cool/fish2035/webhtv-release/-/releases/download"
+        if not release_matches or FORCE_MODE:
             g_lines = g_content.split('\n')
-            # --force 时先移除旧 CNB_RELEASE_DOWNLOAD 行
-            if FORCE_MODE and has_release:
+            # 常量不存在、值不匹配或 --force 时，先移除旧声明再写入当前 config 的唯一目标值。
+            if has_release:
                 g_lines = [line for line in g_lines if 'private static final String CNB_RELEASE_DOWNLOAD' not in line]
             # 找到 CNB_MANIFEST 行，在其后面插入 CNB_RELEASE_DOWNLOAD
             mf_idx = None
@@ -3425,6 +3479,85 @@ def modify_update_order(config):
                     with open(github_path, "w", encoding="utf-8") as f:
                         f.write(g_original)
                     print(f"[ROLLBACK] {github_rel}: 已自动还原为修改前内容（不影响构建）")
+
+    # ---------- C. 最终功能校验：即使本次无需写入，也必须验证真实更新链路 ----------
+    # 不能只凭“存在某个常量/某段代码”就判定成功。这里逐方法核对：
+    # CNB raw manifest 优先 → CNB APK 第一路由 → 独立 GitHub/OCI 兜底。
+    if os.path.exists(full_path) and os.path.exists(github_path):
+        with open(full_path, "r", encoding="utf-8") as f:
+            u_verify = f.read()
+        with open(github_path, "r", encoding="utf-8") as f:
+            g_verify = f.read()
+
+        def _method_body(source, signature):
+            start = source.find(signature)
+            if start < 0:
+                return ""
+            brace = source.find('{', start)
+            if brace < 0:
+                return ""
+            depth = 0
+            for pos in range(brace, len(source)):
+                if source[pos] == '{':
+                    depth += 1
+                elif source[pos] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        return source[start:pos+1]
+            return ""
+
+        errors = []
+        expected_manifest = f"https://cnb.cool/{cnb_slug}/-/git/raw/main/apk" if cnb_slug else ""
+        expected_release = f"https://cnb.cool/{cnb_slug}/-/releases/download" if cnb_slug else ""
+        if not cnb_slug:
+            errors.append("CNB_REPO_SLUG 为空，无法确定更新仓库")
+        if not expected_manifest or f'CNB_MANIFEST = "{expected_manifest}"' not in g_verify:
+            errors.append(f"CNB_MANIFEST 未准确指向 {expected_manifest or '配置的 CNB 仓库'}")
+        if not expected_release or f'CNB_RELEASE_DOWNLOAD = "{expected_release}"' not in g_verify:
+            errors.append(f"CNB_RELEASE_DOWNLOAD 未准确指向 {expected_release or '配置的 CNB Release'}")
+        if 'public static String getCnbReleaseAsset(String tag, String name)' not in g_verify:
+            errors.append("Github.java 缺少 getCnbReleaseAsset(tag, name)")
+
+        get_update = _method_body(u_verify, 'private Update getUpdate(String channel)')
+        cnb_manifest_pos = get_update.find('Github.getCnbMirrorAsset(manifestName)')
+        github_manifest_pos = get_update.find('Github.getChannelAsset(manifestName)')
+        if (cnb_manifest_pos < 0 or github_manifest_pos < 0
+                or cnb_manifest_pos > github_manifest_pos
+                or 'if (cnb.hasManifest()) return cnb;' not in get_update):
+            errors.append("getUpdate() 未做到 CNB manifest 优先并在有效时直接返回")
+
+        github_apk = _method_body(u_verify, 'private String getGithubApkUrl(Update update)')
+        if ('Github.getGithubReleaseAsset(update.name, getFileName(apk, update.channel))' not in github_apk
+                or 'if (apk.startsWith("http://")' in github_apk):
+            errors.append("getGithubApkUrl() 可能把 CNB 直链误作 GitHub 兜底")
+
+        apk_url = _method_body(u_verify, 'private String getApkUrl(Update update, String source)')
+        if 'if (apk.startsWith("http://") || apk.startsWith("https://")) return apk;' not in apk_url:
+            errors.append("getApkUrl() 未保留 manifest 中的 CNB APK 直链")
+        if 'SOURCE_CNB.equals(source)' not in apk_url or 'Github.getCnbReleaseAsset(update.name,' not in apk_url:
+            errors.append("getApkUrl() 缺少按 tag 构造 CNB Release APK 地址的兜底")
+        if 'Github.getGithubLatestAsset(apk)' not in apk_url:
+            errors.append("getApkUrl() 缺少 GitHub latest 最终兜底")
+
+        routes = _method_body(u_verify, 'private List<UpdateTarget> getRoutes(Update update)')
+        cnb_route_pos = routes.find('routes.add(UpdateTarget.github(cnbUrl))')
+        planner_pos = routes.find('UpdateRoutePlanner.plan(')
+        if ('String cnbUrl = update.apkUrl;' not in routes
+                or 'cnbUrl.startsWith("https://cnb.cool/")' not in routes
+                or cnb_route_pos < 0 or planner_pos < 0 or cnb_route_pos > planner_pos):
+            errors.append("getRoutes() 未把 CNB APK 放在实际下载路由第一位")
+        if 'update.githubUrl' not in routes or re.search(r'UpdateRoutePlanner\.plan\([^\n]*update\.apkUrl', routes):
+            errors.append("getRoutes() 的 GitHub/OCI 兜底未独立使用 update.githubUrl")
+
+        if errors:
+            for error in errors:
+                print(f"[ERROR] CNB 更新链路：{error}")
+            _fail("CNB 更新链路最终校验失败：" + "；".join(errors))
+        else:
+            print("[VERIFY] CNB 更新链路完整生效：CNB raw manifest → CNB Release APK → GitHub/OCI 兜底")
+            print(f"[CNB] 清单浏览页：https://cnb.cool/{cnb_slug}/-/tree/main/apk")
+            print(f"[CNB] 实际清单地址：{expected_manifest}/<渠道>.json")
+            print(f"[CNB] 实际 APK 地址：{expected_release}/<版本标签>/<安装包>.apk")
 
     if changed_any:
         return True
