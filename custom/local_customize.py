@@ -3492,8 +3492,10 @@ def modify_update_order(config):
             else:
                 print(f"[WARN] {rel_path}: getRoutes() 未找到注入点（routes.addAll / return plan / return routes），请人工检查")
 
-        # A4. 确保生成代码依赖的 import 存在（List / ArrayList）
+        # A4. 确保生成代码依赖的 import 存在（List / ArrayList / CnbUpdateTransfer）
         _needed_imports = []
+        if 'import com.fongmi.android.tv.update.CnbUpdateTransfer;' not in content:
+            _needed_imports.append('import com.fongmi.android.tv.update.CnbUpdateTransfer;')
         if 'import java.util.List;' not in content:
             _needed_imports.append('import java.util.List;')
         if 'import java.util.ArrayList;' not in content:
@@ -3858,6 +3860,8 @@ def modify_update_order(config):
         if 'update.githubUrl' not in routes or re.search(r'UpdateRoutePlanner\.plan\([^\n]*update\.apkUrl', routes):
             errors.append("getRoutes() 的 GitHub/OCI 兜底未独立使用 update.githubUrl")
 
+        if 'import com.fongmi.android.tv.update.CnbUpdateTransfer;' not in u_verify:
+            errors.append("Updater.java 缺少 CnbUpdateTransfer 导入，会在 javac 阶段报 cannot find symbol")
         start_next = _method_body(u_verify, 'private void startNextDownload()')
         if ('new CnbUpdateTransfer(target.url, getFile(), expectedSize)' not in start_next
                 or 'target.url.startsWith("https://cnb.cool/") && expectedSize > 0' not in start_next
