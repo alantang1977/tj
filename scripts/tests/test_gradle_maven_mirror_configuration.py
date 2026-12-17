@@ -19,14 +19,14 @@ class MavenMirrorConfigurationTest(unittest.TestCase):
     def test_plugin_mirror_precedes_central_and_plugin_portal(self):
         repositories = self.settings.split("pluginManagement {", 1)[1].split("plugins {", 1)[0]
         self.assertIn(MIRROR, repositories)
-        self.assertLess(repositories.index(MIRROR), repositories.index("gradlePluginPortal()"))
-        self.assertLess(repositories.index(MIRROR), repositories.index("mavenCentral()"))
+        self.assertLess(repositories.index(MIRROR), repositories.index("gradlePluginPortal"))
+        self.assertLess(repositories.index(MIRROR), repositories.index("mavenCentral"))
 
     def test_dependency_mirror_preserves_local_repository_priority(self):
         repositories = self.settings.split("dependencyResolutionManagement {", 1)[1]
         self.assertIn(MIRROR, repositories)
         self.assertLess(repositories.index("$rootDir/third_party/maven"), repositories.index(MIRROR))
-        self.assertLess(repositories.index(MIRROR), repositories.index("mavenCentral()"))
+        self.assertLess(repositories.index(MIRROR), repositories.index("mavenCentral"))
         self.assertIn("RepositoriesMode.FAIL_ON_PROJECT_REPOS", repositories)
 
     def test_robolectric_test_jvm_gets_mirror_with_explicit_override(self):
