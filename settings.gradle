@@ -8,21 +8,32 @@ pluginManagement {
             url = "https://maven-central.storage-download.googleapis.com/maven2/"
             allowInsecureContinueWhenDisabled.set(true)
         }
-        gradlePluginPortal()
-        mavenCentral()
+        gradlePluginPortal {
+            allowInsecureContinueWhenDisabled.set(true)
+        }
+        mavenCentral {
+            allowInsecureContinueWhenDisabled.set(true)
+        }
         google {
             allowInsecureContinueWhenDisabled.set(true)
         }
         maven {
             url = "https://maven.aliyun.com/repository/google"
+            allowInsecureContinueWhenDisabled.set(true)
             content {
                 includeGroupByRegex(/com\.android(\..*)?/)
                 includeGroupByRegex(/androidx(\..*)?/)
                 includeGroup("com.google.testing.platform")
             }
         }
-        maven { url = "https://maven.aliyun.com/repository/gradle-plugin" }
-        maven { url = "https://maven.aliyun.com/repository/public" }
+        maven {
+            url = "https://maven.aliyun.com/repository/gradle-plugin"
+            allowInsecureContinueWhenDisabled.set(true)
+        }
+        maven {
+            url = "https://maven.aliyun.com/repository/public"
+            allowInsecureContinueWhenDisabled.set(true)
+        }
     }
 }
 
@@ -42,12 +53,23 @@ dependencyResolutionManagement {
             url = "https://maven-central.storage-download.googleapis.com/maven2/"
             allowInsecureContinueWhenDisabled.set(true)
         }
-        mavenCentral()
+        mavenCentral {
+            allowInsecureContinueWhenDisabled.set(true)
+        }
         google()
-        maven { url = "https://maven.aliyun.com/repository/public" }
-        maven { url = "https://maven.aliyun.com/repository/google" }
+        maven {
+            url = "https://maven.aliyun.com/repository/public"
+            allowInsecureContinueWhenDisabled.set(true)
+        }
+        maven {
+            url = "https://maven.aliyun.com/repository/google"
+            allowInsecureContinueWhenDisabled.set(true)
+        }
         flatDir { dirs "$rootDir/app/libs" }
-        maven { url = "https://jitpack.io" }
+        maven {
+            url = "https://jitpack.io"
+            allowInsecureContinueWhenDisabled.set(true)
+        }
     }
 }
 
