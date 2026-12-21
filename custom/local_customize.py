@@ -2290,27 +2290,60 @@ def modify_build_gradle(config):
                 content,
             )
 
-        # 自动补全 viewBinding（groovy .gradle）
+        # 自动补全 viewBinding（groovy .gradle）。
+        # 上游可能写成 `viewBinding = true`，不能只匹配无等号的旧写法；
+        # 判断 buildFeatures 块是否存在时也不能用 [^}]*，因为 defaultConfig 等
+        # 嵌套块会让正则在到达 buildFeatures 前提前遇到 '}'。
         if filename.endswith(".gradle"):
-            if "viewBinding true" not in content:
-                before_vb = content
-                if re.search(r'android\s*\{[^}]*buildFeatures', content):
-                    content = re.sub(
-                        r'(buildFeatures\s*\{)',
-                        r'\g<1>\n        viewBinding true',
-                        content,
+            before_vb = content
+            vb_true = re.search(r'\bviewBinding\s*(?:=\s*true|\s+true)\b', content)
+            vb_false = re.search(r'\bviewBinding\s*(?:=\s*false|\s+false)\b', content)
+
+            if vb_false and not vb_true:
+                content = re.sub(
+                    r'\bviewBinding\s*(?:=\s*false|\s+false)\b',
+                    'viewBinding = true',
+                    content,
+                    count=1,
+                )
+            elif not vb_true:
+                bf_match = re.search(r'(?m)^(?P<indent>[ \t]*)buildFeatures\s*\{', content)
+                if bf_match:
+                    indent = bf_match.group("indent") or "    "
+                    child_indent = indent + "    "
+                    replacement = (
+                        bf_match.group(0)
+                        + "\n"
+                        + child_indent
+                        + "viewBinding = true"
                     )
+                    content = content[:bf_match.start()] + replacement + content[bf_match.end():]
                 else:
-                    content = re.sub(
-                        r'(android\s*\{)',
-                        r'\g<1>\n    buildFeatures {\n        viewBinding true\n    }',
-                        content,
-                    )
-                if content != before_vb:
-                    changed_any = True
-                    print("[OK] app/build.gradle: 已补全 buildFeatures { viewBinding true }")
-                else:
-                    print("[WARN] app/build.gradle: 未找到 android{} 或 buildFeatures{} 块，viewBinding 补全失败，请人工检查")
+                    android_match = re.search(r'(?m)^(?P<indent>[ \t]*)android\s*\{', content)
+                    if android_match:
+                        indent = android_match.group("indent") or ""
+                        child_indent = indent + "    "
+                        block = (
+                            android_match.group(0)
+                            + "\n"
+                            + child_indent
+                            + "buildFeatures {"
+                            + "\n"
+                            + child_indent
+                            + "    viewBinding = true"
+                            + "\n"
+                            + child_indent
+                            + "}"
+                        )
+                        content = content[:android_match.start()] + block + content[android_match.end():]
+
+            if content != before_vb:
+                changed_any = True
+                print("[OK] app/build.gradle: 已启用 buildFeatures { viewBinding = true }")
+            elif vb_true:
+                print("[SKIP] app/build.gradle: viewBinding 已启用，无需重复注入")
+            else:
+                print("[WARN] app/build.gradle: 未找到 android{} 或 buildFeatures{} 块，viewBinding 补全失败，请人工检查")
 
         if content != original:
             # 写回前花括号平衡校验：viewBinding 插入若错位会破坏 android{} 块
@@ -2861,32 +2894,77 @@ def _yaml_looks_ok(label, content):
 
 
 def _brace_balance(label, content):
-    """Groovy/KTS 脚本花括号平衡粗检（写回前），防止行级插入破坏 android{} 块。"""
+    """Groovy/KTS 花括号平衡粗检；识别注释、普通字符串和三引号字符串。
+
+    不能把注释里的英文撇号（例如 Robolectric's）当成字符串起点，否则注释后的
+    所有 ``}`` 都会被字符串状态吞掉，产生 depth=3 的误报并阻止正常写回。
+    """
     depth = 0
-    in_str = False
-    quote = ""
-    esc = False
     min_d = 0
-    for ch in content:
-        if esc:
-            esc = False
+    i = 0
+    n = len(content)
+    state = "code"  # code | line_comment | block_comment | string
+    quote = ""
+    triple = False
+
+    while i < n:
+        ch = content[i]
+        nxt = content[i + 1] if i + 1 < n else ""
+
+        if state == "line_comment":
+            if ch == "\n":
+                state = "code"
+            i += 1
             continue
-        if ch == "\\" and in_str:
-            esc = True
+
+        if state == "block_comment":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                i += 2
+            else:
+                i += 1
             continue
-        if in_str:
+
+        if state == "string":
+            if ch == "\\" and not triple:
+                i += 2
+                continue
+            if triple:
+                if content.startswith(quote * 3, i):
+                    state = "code"
+                    i += 3
+                else:
+                    i += 1
+                continue
             if ch == quote:
-                in_str = False
+                state = "code"
+            elif ch == "\n":
+                # 合法 Groovy 普通字符串不应跨行；遇到换行恢复代码态，避免错误级联。
+                state = "code"
+            i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            state = "line_comment"
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            state = "block_comment"
+            i += 2
             continue
         if ch in ('"', "'"):
-            in_str = True
             quote = ch
+            triple = content.startswith(ch * 3, i)
+            state = "string"
+            i += 3 if triple else 1
             continue
         if ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             min_d = min(min_d, depth)
+        i += 1
+
     if depth != 0 or min_d < 0:
         print(f"[FATAL] {label}: 花括号不平衡（depth={depth}, min={min_d}），写回会破坏 Gradle 脚本！")
         return False
@@ -2900,25 +2978,67 @@ GRADLE_REPOSITORY_FALLBACK_FLAG = "allowInsecureContinueWhenDisabled.set(true)"
 
 
 def _gradle_block_end(lines, start):
-    """从含 '{' 的 start 行开始，按字符串感知的花括号深度找块结束行。"""
+    """从含 '{' 的 start 行开始，按注释/字符串感知的花括号深度找块结束行。"""
     depth = 0
     started = False
-    in_str = False
+    state = "code"  # code | line_comment | block_comment | string
     quote = ""
+    triple = False
+
     for i in range(start, len(lines)):
-        for ch in lines[i]:
-            if in_str:
+        line = lines[i]
+        j = 0
+        while j < len(line):
+            ch = line[j]
+            nxt = line[j + 1] if j + 1 < len(line) else ""
+
+            if state == "line_comment":
+                break
+            if state == "block_comment":
+                if ch == "*" and nxt == "/":
+                    state = "code"
+                    j += 2
+                else:
+                    j += 1
+                continue
+            if state == "string":
+                if not triple and ch == "\\":
+                    j += 2
+                    continue
+                if triple:
+                    if line.startswith(quote * 3, j):
+                        state = "code"
+                        j += 3
+                    else:
+                        j += 1
+                    continue
                 if ch == quote:
-                    in_str = False
+                    state = "code"
+                j += 1
+                continue
+
+            if ch == "/" and nxt == "/":
+                state = "line_comment"
+                break
+            if ch == "/" and nxt == "*":
+                state = "block_comment"
+                j += 2
                 continue
             if ch in ('"', "'"):
-                in_str = True
                 quote = ch
-            elif ch == "{":
+                triple = line.startswith(ch * 3, j)
+                state = "string"
+                j += 3 if triple else 1
+                continue
+            if ch == "{":
                 depth += 1
                 started = True
             elif ch == "}":
                 depth -= 1
+            j += 1
+
+        if state == "line_comment":
+            state = "code"
         if started and depth == 0:
             return i
     return None
@@ -3685,8 +3805,12 @@ def modify_update_order(config):
         if already_cnb_route and not FORCE_MODE:
             print(f"[SKIP] {rel_path}: getRoutes() 已具备 CNB 第一路由（GitHub/OCI 兜底）")
         else:
+            # A1/A2 可能已经通过正则改写过 content；这里必须重新切分行，
+            # 不能继续使用函数开头的旧 lines，否则行号/缩进会错位（曾把 12 空格
+            # 的 CNB 路由块按陈旧位置插成 24 空格）。
+            lines = content.split('\n')
             gr_idx = None
-            gr_mode = None  # 'addAll' 或 'return_plan'
+            gr_mode = None  # 'addAll' | 'return_routes' | 'return_plan'
             for i, line in enumerate(lines):
                 if 'routes.addAll(UpdateRoutePlanner.plan' in line:
                     for j in range(max(0, i-30), i):
@@ -3725,17 +3849,17 @@ def modify_update_order(config):
                             cnb_start = i
                             break
                     if cnb_start is not None:
-                        depth = 0
-                        cnb_end = cnb_start
-                        for i in range(cnb_start, len(lines)):
-                            if 'if (' in lines[i] or 'if(' in lines[i]:
-                                depth += 1
-                            if '}' in lines[i]:
-                                depth -= 1
-                                if depth <= 0:
-                                    cnb_end = i
-                                    break
-                        lines = lines[:cnb_start] + lines[cnb_end+1:]
+                        # 用注释/字符串感知的块定位删除完整 if 块，避免旧计数器
+                        # 被 URL、字符串或注释中的 '}' 干扰而删少/删多。
+                        if_idx = None
+                        for k in range(cnb_start, min(cnb_start + 6, len(lines))):
+                            if re.search(r'\bif\s*\(.*cnbUrl', lines[k]):
+                                if_idx = k
+                                break
+                        cnb_end = _gradle_block_end(lines, if_idx) if if_idx is not None else None
+                        if cnb_end is None:
+                            cnb_end = cnb_start
+                        lines = lines[:cnb_start] + lines[cnb_end + 1:]
                         content = '\n'.join(lines)
                         # 移除后重新定位 gr_idx（行号可能变了）
                         gr_idx = None
@@ -3757,7 +3881,16 @@ def modify_update_order(config):
                                     if gr_idx is not None:
                                         break
                 _before = content
-                indent = lines[gr_idx][:len(lines[gr_idx]) - len(lines[gr_idx].lstrip())]
+                # 注入块的缩进以同方法内稳定的 routes 声明/return 为准，不能信任
+                # planner 行自身的历史缩进（旧版本脚本可能把它错误加深到 24 空格）。
+                indent = None
+                for k in range(gr_idx, max(-1, gr_idx - 40), -1):
+                    if (re.search(r'\bList<UpdateTarget>\s+routes\b', lines[k])
+                            or re.search(r'\breturn\s+routes\s*;', lines[k])):
+                        indent = lines[k][:len(lines[k]) - len(lines[k].lstrip())]
+                        break
+                if indent is None:
+                    indent = lines[gr_idx][:len(lines[gr_idx]) - len(lines[gr_idx].lstrip())]
                 _skip_reason = None
                 if gr_mode == 'return_plan':
                     # 格式：return UpdateRoutePlanner.plan(..., update.githubUrl, ...);
@@ -3794,6 +3927,9 @@ def modify_update_order(config):
                     for k, planner_line in enumerate(lines):
                         if 'UpdateRoutePlanner.plan(' in planner_line and 'update.apkUrl' in planner_line:
                             lines[k] = planner_line.replace('update.apkUrl', 'update.githubUrl')
+                    # 自愈历史版本留下的过深缩进；只规整首行，避免影响多行参数续行。
+                    if gr_mode == 'addAll' and 0 <= gr_idx < len(lines):
+                        lines[gr_idx] = indent + lines[gr_idx].lstrip()
                     cnb_route_code = [
                         f'{indent}String cnbUrl = update.apkUrl;',
                         f'{indent}if (cnbUrl != null && cnbUrl.startsWith("https://cnb.cool/")) {{',
@@ -3948,8 +4084,10 @@ def modify_update_order(config):
                     print(f"[ROLLBACK] {rel_path}: 已自动还原为修改前内容（不影响构建）")
                 changed_any = False
         elif changed_any:
-            # 内部状态不一致：标记了修改但内容未变（不应该发生）
-            print(f"[WARN] {rel_path}: 内部状态不一致（标记修改但内容未变），请检查")
+            # --force 会先删除旧代码块再按模板重建；若重建结果与原文件完全一致，
+            # 最终不会写盘。各子步骤的“已处理”标记可能仍为 True，这里统一归一化，
+            # 避免把幂等重写误报成内部错误。
+            print(f"[SKIP] {rel_path}: 强制重写结果与现有内容一致，无需写回")
             changed_any = False
 
     # ---------- B. Github.java：CNB_MANIFEST 常量自愈 + CNB_RELEASE_DOWNLOAD + getCnbReleaseAsset ----------
@@ -4707,11 +4845,15 @@ def modify_workflow_files(config):
                 print("[WARN] android-release.yml: 未找到 sync_cnb 输入项，跳过默认勾选校验")
 
         if content != original:
+            # 行级 split/join 可能丢掉文件末尾换行；按原文件风格补回，避免产生无关 diff。
+            if original.endswith(("\r\n", "\n")) and not content.endswith("\n"):
+                content += "\r\n" if crlf else "\n"
             # 写回前 YAML 解析校验：一旦破坏缩进，GitHub Actions 会直接 Invalid workflow file
             if not _yaml_looks_ok(rel_path, content):
                 print(f"[FATAL] {rel_path}: 因 YAML 校验未通过，放弃写回（保留原文件，避免 CI 直接失败）")
                 continue
-            with open(full_path, "w", encoding="utf-8") as f:
+            # newline="" 禁止 Windows 文本模式再次转换换行符，避免 LF 被写成 CRCRLF。
+            with open(full_path, "w", encoding="utf-8", newline="") as f:
                 f.write(content)
             # 读盘验证：确认关键修改确实落盘
             with open(full_path, "r", encoding="utf-8") as f:
