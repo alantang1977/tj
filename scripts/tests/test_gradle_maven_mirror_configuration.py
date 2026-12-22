@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+
+def repository_index(text: str, name: str) -> int:
+    """Return the declaration position for either ``name()`` or ``name {``."""
+    match = re.search(rf"(?m)^\s*{re.escape(name)}\s*(?:\(\s*\)|\{{)", text)
+    return match.start() if match else -1
 
 
 class MavenMirrorConfigurationTest(unittest.TestCase):
@@ -19,14 +26,20 @@ class MavenMirrorConfigurationTest(unittest.TestCase):
     def test_plugin_mirror_precedes_central_and_plugin_portal(self):
         repositories = self.settings.split("pluginManagement {", 1)[1].split("plugins {", 1)[0]
         self.assertIn(MIRROR, repositories)
-        self.assertLess(repositories.index(MIRROR), repositories.index("gradlePluginPortal()"))
-        self.assertLess(repositories.index(MIRROR), repositories.index("mavenCentral()"))
+        portal = repository_index(repositories, "gradlePluginPortal")
+        central = repository_index(repositories, "mavenCentral")
+        self.assertGreater(portal, -1)
+        self.assertGreater(central, -1)
+        self.assertLess(repositories.index(MIRROR), portal)
+        self.assertLess(repositories.index(MIRROR), central)
 
     def test_dependency_mirror_preserves_local_repository_priority(self):
         repositories = self.settings.split("dependencyResolutionManagement {", 1)[1]
         self.assertIn(MIRROR, repositories)
         self.assertLess(repositories.index("$rootDir/third_party/maven"), repositories.index(MIRROR))
-        self.assertLess(repositories.index(MIRROR), repositories.index("mavenCentral()"))
+        central = repository_index(repositories, "mavenCentral")
+        self.assertGreater(central, -1)
+        self.assertLess(repositories.index(MIRROR), central)
         self.assertIn("RepositoriesMode.FAIL_ON_PROJECT_REPOS", repositories)
 
     def test_robolectric_test_jvm_gets_mirror_with_explicit_override(self):
